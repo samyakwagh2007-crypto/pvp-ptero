@@ -1,8 +1,8 @@
 
 #!/usr/bin/env bash
-# =====================================================
-# PVP PTERO V3 - Panel + Wings + Cloudflare
-# =====================================================
+# =========================================================
+# PVP PTERO V3 - Panel + Wings + Cloudflare + Animation
+# =========================================================
 
 set -Eeuo pipefail
 
@@ -21,10 +21,21 @@ RESET='\033[0m'
 
 trap 'rm -f "$TMP_INSTALLER"' EXIT
 
-line() { echo -e "${PURPLE}====================================================${RESET}"; }
-msg() { echo -e "${CYAN}[*]${RESET} $1"; }
-success() { echo -e "${GREEN}[SUCCESS]${RESET} $1"; }
-error() { echo -e "${RED}[ERROR]${RESET} $1"; }
+line() {
+    echo -e "${PURPLE}====================================================${RESET}"
+}
+
+msg() {
+    echo -e "${CYAN}[*]${RESET} $1"
+}
+
+success() {
+    echo -e "${GREEN}[SUCCESS]${RESET} $1"
+}
+
+error() {
+    echo -e "${RED}[ERROR]${RESET} $1"
+}
 
 pause() {
     echo
@@ -43,24 +54,26 @@ logo() {
 EOF
     echo -e "${RESET}"
     echo -e "${CYAN}             PVP PTERO V3 INSTALLER${RESET}"
-    echo -e "${PURPLE}          Neon Blue + Purple Edition${RESET}"
+    echo -e "${PURPLE}          NEON BLUE + PURPLE EDITION${RESET}"
     line
 }
 
 check_root() {
     if [[ "$EUID" -ne 0 ]]; then
-        error "Run as root: sudo -i"
+        error "Run installer as root."
+        echo "Command: sudo -i"
         exit 1
     fi
 }
 
 check_os() {
-    [[ -f /etc/os-release ]] || {
+    if [[ ! -f /etc/os-release ]]; then
         error "Cannot identify OS."
         exit 1
-    }
+    fi
 
     . /etc/os-release
+
     case "$ID:$VERSION_ID" in
         ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|\
         debian:12|debian:13|\
@@ -91,6 +104,7 @@ install_dependencies() {
 
 run_upstream() {
     local mode="$1"
+
     install_dependencies
 
     msg "Downloading Pterodactyl community installer..."
@@ -101,22 +115,22 @@ run_upstream() {
         return 1
     }
 
-    [[ -s "$TMP_INSTALLER" ]] || {
-        error "Installer file is empty."
+    if [[ ! -s "$TMP_INSTALLER" ]]; then
+        error "Downloaded installer is empty."
         return 1
-    }
+    fi
 
     echo
     echo -e "${YELLOW}Unofficial community installer:${RESET}"
     echo "$INSTALLER_URL"
-    echo "Review source: https://github.com/pterodactyl-installer/pterodactyl-installer"
+    echo "Source: https://github.com/pterodactyl-installer/pterodactyl-installer"
     echo
     read -rp "Run downloaded installer? (y/N): " confirm
 
-    [[ "$confirm" == "y" || "$confirm" == "Y" ]] || {
+    if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
         msg "Cancelled."
         return 0
-    }
+    fi
 
     if [[ "$mode" == "panel" ]]; then
         msg "Select Panel installation in the upstream menu."
@@ -125,7 +139,7 @@ run_upstream() {
     fi
 
     if bash "$TMP_INSTALLER"; then
-        success "Installer finished."
+        success "Upstream installer finished."
     else
         error "Upstream installer failed."
         return 1
@@ -143,7 +157,7 @@ install_cloudflared() {
         aarch64|arm64) arch="arm64" ;;
         armv7l) arch="arm" ;;
         *)
-            error "Unsupported CPU architecture: $arch"
+            error "Unsupported architecture: $arch"
             return 1
             ;;
     esac
@@ -164,7 +178,7 @@ install_cloudflared() {
 
 cloudflare_setup() {
     logo
-    echo -e "${CYAN}CLOUDFLARE TUNNEL SETUP${RESET}"
+    echo -e "${CYAN}CLOUDFLARE TUNNEL INSTALLATION${RESET}"
     line
 
     install_cloudflared || return 1
@@ -174,7 +188,7 @@ cloudflare_setup() {
 
     echo
     msg "Starting Cloudflare login."
-    echo "Open the authorization URL shown below and select your domain."
+    echo "Open the authorization link and select your domain."
     echo
 
     "$CF_BIN" tunnel login || {
@@ -185,8 +199,8 @@ cloudflare_setup() {
     local name domain port output uuid credentials
 
     echo
-    read -rp "Enter tunnel name (example: pvp-panel): " name
-    read -rp "Enter panel domain (example: panel.example.com): " domain
+    read -rp "Tunnel name (example: pvp-panel): " name
+    read -rp "Panel domain (example: panel.example.com): " domain
     read -rp "Panel local port [80]: " port
     port="${port:-80}"
 
@@ -209,7 +223,7 @@ cloudflare_setup() {
 
     if ! output=$("$CF_BIN" tunnel create "$name" 2>&1); then
         echo "$output"
-        error "Tunnel creation failed. Check if the name already exists."
+        error "Tunnel creation failed."
         return 1
     fi
 
@@ -226,7 +240,7 @@ cloudflare_setup() {
     credentials="/root/.cloudflared/${uuid}.json"
 
     [[ -f "$credentials" ]] || {
-        error "Tunnel credentials file not found: $credentials"
+        error "Tunnel credentials not found."
         return 1
     }
 
@@ -236,7 +250,7 @@ cloudflare_setup() {
     msg "Creating DNS route..."
 
     "$CF_BIN" tunnel route dns "$name" "$domain" || {
-        error "DNS route failed. Check your domain and DNS records."
+        error "DNS route failed."
         return 1
     }
 
@@ -280,8 +294,8 @@ EOF
     if systemctl is-active --quiet cloudflared; then
         success "Cloudflare Tunnel is running."
     else
-        error "Tunnel service did not start. Check its logs:"
-        echo "journalctl -u cloudflared -n 50 --no-pager"
+        error "Tunnel service failed."
+        echo "Logs: journalctl -u cloudflared -n 50 --no-pager"
         return 1
     fi
 
@@ -289,7 +303,6 @@ EOF
     echo "Tunnel: $name"
     echo "Domain: $domain"
     echo "Port: $port"
-    echo "Config: $CF_DIR/config.yml"
     echo
     pause
 }
@@ -320,7 +333,10 @@ cloudflare_menu() {
                 pause
                 ;;
             4) break ;;
-            *) error "Invalid option."; sleep 1 ;;
+            *)
+                error "Invalid option."
+                sleep 1
+                ;;
         esac
     done
 }
@@ -329,10 +345,43 @@ theme_info() {
     logo
     echo -e "${CYAN}THEMES & EXTENSIONS${RESET}"
     line
-    echo "Use themes compatible with your Panel version."
+    echo "Install only themes compatible with your Panel version."
     echo "Backup your Panel before making changes."
     echo "Documentation: https://pterodactyl.io/"
     pause
+}
+
+goodbye_animation() {
+    clear
+
+    echo -e "${BLUE}"
+    cat <<'EOF'
+ ____  __     __ ____    ____ _____ _____ ____   ___
+|  _ \ \ \   / /|  _ \  |  _ \_   _| ____|  _ \ / _ \
+| |_) | \ \ / / | |_) | | |_) || | |  _| | |_) | | | |
+|  __/   \ V /  |  __/  |  __/ | | | |___|  _ <| |_| |
+|_|       \_/   |_|     |_|    |_| |_____|_| \_\\___/
+EOF
+    echo -e "${RESET}"
+
+    echo
+    for dots in "." ".." "..."; do
+        clear
+        echo
+        echo -e "${CYAN}THANKS FOR USING PVP PTERO${dots}${RESET}"
+        sleep 0.6
+    done
+
+    clear
+    echo
+    line
+    echo -e "${GREEN}       THANKS FOR USING PVP PTERO!${RESET}"
+    echo -e "${CYAN}                  GOODBYE!${RESET}"
+    line
+    echo
+    sleep 2
+    clear
+    exit 0
 }
 
 menu() {
@@ -352,10 +401,7 @@ menu() {
             2) run_upstream wings || true; pause ;;
             3) cloudflare_menu ;;
             4) theme_info ;;
-            5)
-                success "Thanks for using PVP PTERO V3!"
-                exit 0
-                ;;
+            5) goodbye_animation ;;
             *)
                 error "Invalid option."
                 sleep 1
