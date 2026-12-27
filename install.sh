@@ -1,32 +1,39 @@
 
 #!/usr/bin/env bash
-# ==================================================
-# PVP PTERO - PANEL INSTALLER
-# Menu Version 2.0
-# ==================================================
+# =====================================================
+# PVP PTERO V3 - Panel + Wings + Cloudflare
+# =====================================================
 
 set -Eeuo pipefail
 
-APP="PVP PTERO"
-INSTALL_DIR="/etc/pterodactyl"
+INSTALLER_URL="https://pterodactyl-installer.se"
+TMP_INSTALLER="/tmp/pvp-ptero-upstream.sh"
+CF_BIN="/usr/local/bin/cloudflared"
+CF_DIR="/etc/cloudflared"
 
-PURPLE='\033[38;5;135m'
-BLUE='\033[38;5;39m'
-CYAN='\033[38;5;51m'
-GREEN='\033[38;5;82m'
-RED='\033[38;5;196m'
-WHITE='\033[1;37m'
-YELLOW='\033[38;5;220m'
+BLUE='\033[1;34m'
+PURPLE='\033[1;35m'
+CYAN='\033[1;36m'
+GREEN='\033[1;32m'
+RED='\033[1;31m'
+YELLOW='\033[1;33m'
 RESET='\033[0m'
+
+trap 'rm -f "$TMP_INSTALLER"' EXIT
+
+line() { echo -e "${PURPLE}====================================================${RESET}"; }
+msg() { echo -e "${CYAN}[*]${RESET} $1"; }
+success() { echo -e "${GREEN}[SUCCESS]${RESET} $1"; }
+error() { echo -e "${RED}[ERROR]${RESET} $1"; }
 
 pause() {
     echo
     read -rp "Press Enter to continue..."
 }
 
-banner() {
+logo() {
     clear
-    echo -e "${PURPLE}"
+    echo -e "${BLUE}"
     cat <<'EOF'
  ____  __     __ ____    ____ _____ _____ ____   ___
 |  _ \ \ \   / /|  _ \  |  _ \_   _| ____|  _ \ / _ \
@@ -35,202 +42,332 @@ banner() {
 |_|       \_/   |_|     |_|    |_| |_____|_| \_\\___/
 EOF
     echo -e "${RESET}"
-    echo -e "${CYAN}       PTERODACTYL INSTALLATION MANAGER${RESET}"
-    echo -e "${BLUE}       Version 2.0${RESET}"
-    echo -e "${PURPLE}================================================${RESET}"
-}
-
-info() {
-    echo -e "${CYAN}[INFO]${RESET} $1"
-}
-
-success() {
-    echo -e "${GREEN}[SUCCESS]${RESET} $1"
-}
-
-warn() {
-    echo -e "${YELLOW}[WARNING]${RESET} $1"
-}
-
-error() {
-    echo -e "${RED}[ERROR]${RESET} $1"
+    echo -e "${CYAN}             PVP PTERO V3 INSTALLER${RESET}"
+    echo -e "${PURPLE}          Neon Blue + Purple Edition${RESET}"
+    line
 }
 
 check_root() {
     if [[ "$EUID" -ne 0 ]]; then
-        error "Run this installer as root."
-        return 1
+        error "Run as root: sudo -i"
+        exit 1
     fi
 }
 
 check_os() {
-    if [[ ! -f /etc/os-release ]]; then
-        error "Cannot detect operating system."
-        return 1
-    fi
+    [[ -f /etc/os-release ]] || {
+        error "Cannot identify OS."
+        exit 1
+    }
 
-    source /etc/os-release
-
-    case "${ID:-}" in
-        ubuntu)
-            case "${VERSION_ID:-}" in
-                22.04|24.04|26.04) ;;
-                *) error "Unsupported Ubuntu version."; return 1 ;;
-            esac
-            ;;
-        debian)
-            case "${VERSION_ID:-}" in
-                12|13) ;;
-                *) error "Unsupported Debian version."; return 1 ;;
-            esac
+    . /etc/os-release
+    case "$ID:$VERSION_ID" in
+        ubuntu:22.04|ubuntu:24.04|ubuntu:26.04|\
+        debian:12|debian:13|\
+        rocky:8*|rocky:9*|rocky:10*|\
+        almalinux:8*|almalinux:9*|almalinux:10*)
+            success "Detected: $PRETTY_NAME"
             ;;
         *)
-            error "Only supported Debian and Ubuntu versions are accepted."
+            error "OS not listed as supported: $PRETTY_NAME"
+            exit 1
+            ;;
+    esac
+}
+
+install_dependencies() {
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update
+        apt-get install -y curl ca-certificates
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y curl ca-certificates
+    elif command -v yum >/dev/null 2>&1; then
+        yum install -y curl ca-certificates
+    else
+        error "No supported package manager."
+        return 1
+    fi
+}
+
+run_upstream() {
+    local mode="$1"
+    install_dependencies
+
+    msg "Downloading Pterodactyl community installer..."
+
+    curl -fL --proto '=https' --tlsv1.2 \
+        "$INSTALLER_URL" -o "$TMP_INSTALLER" || {
+        error "Installer download failed."
+        return 1
+    }
+
+    [[ -s "$TMP_INSTALLER" ]] || {
+        error "Installer file is empty."
+        return 1
+    }
+
+    echo
+    echo -e "${YELLOW}Unofficial community installer:${RESET}"
+    echo "$INSTALLER_URL"
+    echo "Review source: https://github.com/pterodactyl-installer/pterodactyl-installer"
+    echo
+    read -rp "Run downloaded installer? (y/N): " confirm
+
+    [[ "$confirm" == "y" || "$confirm" == "Y" ]] || {
+        msg "Cancelled."
+        return 0
+    }
+
+    if [[ "$mode" == "panel" ]]; then
+        msg "Select Panel installation in the upstream menu."
+    else
+        msg "Select Wings installation in the upstream menu."
+    fi
+
+    if bash "$TMP_INSTALLER"; then
+        success "Installer finished."
+    else
+        error "Upstream installer failed."
+        return 1
+    fi
+}
+
+install_cloudflared() {
+    install_dependencies
+
+    local arch
+    arch="$(uname -m)"
+
+    case "$arch" in
+        x86_64|amd64) arch="amd64" ;;
+        aarch64|arm64) arch="arm64" ;;
+        armv7l) arch="arm" ;;
+        *)
+            error "Unsupported CPU architecture: $arch"
             return 1
             ;;
     esac
 
-    success "OS detected: $PRETTY_NAME"
+    msg "Downloading Cloudflare Tunnel..."
+
+    curl -fL --proto '=https' --tlsv1.2 \
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}" \
+        -o "$CF_BIN" || {
+        error "Cloudflared download failed."
+        return 1
+    }
+
+    chmod 755 "$CF_BIN"
+    "$CF_BIN" --version
+    success "Cloudflared installed."
 }
 
-# OPTION 1
-panel_install() {
-    banner
-    echo -e "${CYAN}INSTALL PTERODACTYL PANEL${RESET}"
-    echo
-
-    warn "Fresh installation can change server configuration."
-    read -rp "Continue to installation guide? (yes/no): " answer
-
-    [[ "$answer" == "yes" ]] || return
-
-    info "Pterodactyl Panel 2.0 requirements:"
-    echo " - PHP 8.3 or 8.4"
-    echo " - MariaDB / MySQL"
-    echo " - Redis"
-    echo " - NGINX or another supported web server"
-    echo " - Composer 2"
-    echo " - A domain name for production HTTPS"
-    echo
-    warn "Automated Panel installation is not configured in this version."
-    info "Follow the official installation guide:"
-    echo "https://docs.pterodactyl.io/v2/panel/getting-started"
-    pause
-}
-
-# OPTION 2
-wings_install() {
-    banner
-    echo -e "${CYAN}INSTALL WINGS${RESET}"
-    echo
-
-    check_root || return
-    check_os || return
-
-    if systemd-detect-virt 2>/dev/null | grep -Eqi 'openvz|lxc'; then
-        warn "This virtualization may not support Docker."
-        read -rp "Continue anyway? (yes/no): " answer
-        [[ "$answer" == "yes" ]] || return
-    fi
-
-    if [[ -f "$INSTALL_DIR/config.yml" ]]; then
-        warn "Existing Wings configuration found."
-        warn "It will not be overwritten."
-    fi
-
-    read -rp "Install Docker and Wings binary? (yes/no): " answer
-    [[ "$answer" == "yes" ]] || return
-
-    info "Installing dependencies..."
-    apt-get update
-    apt-get install -y curl ca-certificates docker.io
-
-    systemctl enable --now docker
-
-    ARCH="$(uname -m)"
-    case "$ARCH" in
-        x86_64) WINGS_ARCH="amd64" ;;
-        aarch64|arm64) WINGS_ARCH="arm64" ;;
-        *) error "Unsupported architecture: $ARCH"; return 1 ;;
-    esac
-
-    mkdir -p "$INSTALL_DIR"
-
-    info "Downloading Wings..."
-    curl -fL \
-      "https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_${WINGS_ARCH}" \
-      -o /usr/local/bin/wings
-
-    chmod 755 /usr/local/bin/wings
-
-    success "Docker and Wings binary installed."
-    warn "Wings is NOT configured or started yet."
-    echo
-    info "Create a node in your Panel, then use its generated configuration command."
-    echo "Official guide: https://docs.pterodactyl.io/v2/wings/installing"
-    pause
-}
-
-# OPTION 3
 cloudflare_setup() {
-    banner
-    echo -e "${CYAN}CLOUDFLARE SETUP${RESET}"
+    logo
+    echo -e "${CYAN}CLOUDFLARE TUNNEL SETUP${RESET}"
+    line
+
+    install_cloudflared || return 1
+
+    mkdir -p "$CF_DIR"
+    chmod 700 "$CF_DIR"
+
     echo
-    info "Cloudflare setup requires your own domain."
+    msg "Starting Cloudflare login."
+    echo "Open the authorization URL shown below and select your domain."
     echo
-    echo "1. Add your domain to Cloudflare."
-    echo "2. Update your domain's nameservers."
-    echo "3. Create DNS records for panel and node."
-    echo "4. Configure SSL/TLS."
+
+    "$CF_BIN" tunnel login || {
+        error "Cloudflare login failed."
+        return 1
+    }
+
+    local name domain port output uuid credentials
+
     echo
-    warn "This option does not change DNS automatically."
-    info "Cloudflare dashboard:"
-    echo "https://dash.cloudflare.com/"
+    read -rp "Enter tunnel name (example: pvp-panel): " name
+    read -rp "Enter panel domain (example: panel.example.com): " domain
+    read -rp "Panel local port [80]: " port
+    port="${port:-80}"
+
+    [[ "$name" =~ ^[a-zA-Z0-9_-]+$ ]] || {
+        error "Invalid tunnel name."
+        return 1
+    }
+
+    [[ "$domain" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] || {
+        error "Invalid domain."
+        return 1
+    }
+
+    [[ "$port" =~ ^[0-9]+$ ]] && ((port >= 1 && port <= 65535)) || {
+        error "Invalid port."
+        return 1
+    }
+
+    msg "Creating Cloudflare tunnel..."
+
+    if ! output=$("$CF_BIN" tunnel create "$name" 2>&1); then
+        echo "$output"
+        error "Tunnel creation failed. Check if the name already exists."
+        return 1
+    fi
+
+    echo "$output"
+
+    uuid="$(printf '%s\n' "$output" | grep -Eo \
+        '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' | head -n1 || true)"
+
+    [[ -n "$uuid" ]] || {
+        error "Could not identify tunnel ID."
+        return 1
+    }
+
+    credentials="/root/.cloudflared/${uuid}.json"
+
+    [[ -f "$credentials" ]] || {
+        error "Tunnel credentials file not found: $credentials"
+        return 1
+    }
+
+    cp "$credentials" "$CF_DIR/${uuid}.json"
+    chmod 600 "$CF_DIR/${uuid}.json"
+
+    msg "Creating DNS route..."
+
+    "$CF_BIN" tunnel route dns "$name" "$domain" || {
+        error "DNS route failed. Check your domain and DNS records."
+        return 1
+    }
+
+    msg "Writing tunnel configuration..."
+
+    cat > "$CF_DIR/config.yml" <<EOF
+tunnel: ${uuid}
+credentials-file: ${CF_DIR}/${uuid}.json
+
+ingress:
+  - hostname: ${domain}
+    service: http://127.0.0.1:${port}
+  - service: http_status:404
+EOF
+
+    chmod 600 "$CF_DIR/config.yml"
+
+    msg "Creating systemd service..."
+
+    cat > /etc/systemd/system/cloudflared.service <<EOF
+[Unit]
+Description=Cloudflare Tunnel - PVP PTERO
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${CF_BIN} --config ${CF_DIR}/config.yml tunnel run
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+    systemctl daemon-reload
+    systemctl enable cloudflared
+    systemctl restart cloudflared
+
+    echo
+    if systemctl is-active --quiet cloudflared; then
+        success "Cloudflare Tunnel is running."
+    else
+        error "Tunnel service did not start. Check its logs:"
+        echo "journalctl -u cloudflared -n 50 --no-pager"
+        return 1
+    fi
+
+    echo
+    echo "Tunnel: $name"
+    echo "Domain: $domain"
+    echo "Port: $port"
+    echo "Config: $CF_DIR/config.yml"
+    echo
     pause
 }
 
-# OPTION 4
-theme_extensions() {
-    banner
-    echo -e "${CYAN}THEME AND EXTENSIONS${RESET}"
-    echo
-    info "Pterodactyl 2.0 supports an extension system."
-    echo "You need an installed Panel before adding extensions."
-    echo
-    info "Official extension documentation:"
-    echo "https://docs.pterodactyl.io/v2/extensions"
-    warn "No third-party theme or extension will be downloaded automatically."
+cloudflare_status() {
+    logo
+    systemctl status cloudflared --no-pager || true
     pause
 }
 
-# MAIN MENU
-while true; do
-    banner
+cloudflare_menu() {
+    while true; do
+        logo
+        echo -e "${GREEN}[1]${RESET} Install & Configure Cloudflare Tunnel"
+        echo -e "${GREEN}[2]${RESET} Check Tunnel Status"
+        echo -e "${GREEN}[3]${RESET} Restart Tunnel"
+        echo -e "${RED}[4]${RESET} Back"
+        line
 
-    echo -e "${WHITE}Select an option:${RESET}"
-    echo
-    echo -e "${BLUE} [1]${RESET} Install Pterodactyl Panel (Fresh Installation)"
-    echo -e "${BLUE} [2]${RESET} Install Wings (Fresh Installation)"
-    echo -e "${BLUE} [3]${RESET} Cloudflare Setup"
-    echo -e "${BLUE} [4]${RESET} Theme and Extensions"
-    echo -e "${RED} [5]${RESET} Exit"
-    echo
-    echo -e "${PURPLE}================================================${RESET}"
+        read -rp "Select option: " cfchoice
 
-    read -rp "Enter your choice [1-5]: " choice
+        case "$cfchoice" in
+            1) cloudflare_setup || pause ;;
+            2) cloudflare_status ;;
+            3)
+                systemctl restart cloudflared
+                systemctl status cloudflared --no-pager || true
+                pause
+                ;;
+            4) break ;;
+            *) error "Invalid option."; sleep 1 ;;
+        esac
+    done
+}
 
-    case "$choice" in
-        1) panel_install ;;
-        2) wings_install ;;
-        3) cloudflare_setup ;;
-        4) theme_extensions ;;
-        5)
-            echo -e "${GREEN}Thanks for using PVP PTERO!${RESET}"
-            exit 0
-            ;;
-        *)
-            error "Invalid choice. Select 1 to 5."
-            sleep 1
-            ;;
-    esac
-done
+theme_info() {
+    logo
+    echo -e "${CYAN}THEMES & EXTENSIONS${RESET}"
+    line
+    echo "Use themes compatible with your Panel version."
+    echo "Backup your Panel before making changes."
+    echo "Documentation: https://pterodactyl.io/"
+    pause
+}
+
+menu() {
+    while true; do
+        logo
+        echo -e "${GREEN}[1]${RESET} Install Pterodactyl Panel"
+        echo -e "${GREEN}[2]${RESET} Install Wings"
+        echo -e "${GREEN}[3]${RESET} Cloudflare Setup"
+        echo -e "${GREEN}[4]${RESET} Themes & Extensions"
+        echo -e "${RED}[5]${RESET} Exit"
+        line
+
+        read -rp "Select option [1-5]: " choice
+
+        case "$choice" in
+            1) run_upstream panel || true; pause ;;
+            2) run_upstream wings || true; pause ;;
+            3) cloudflare_menu ;;
+            4) theme_info ;;
+            5)
+                success "Thanks for using PVP PTERO V3!"
+                exit 0
+                ;;
+            *)
+                error "Invalid option."
+                sleep 1
+                ;;
+        esac
+    done
+}
+
+main() {
+    check_root
+    check_os
+    menu
+}
+
+main "$@"
